@@ -1,0 +1,120 @@
+const express = require("express");
+const mongoose = require("mongoose");
+const cors = require("cors");
+const bcrypt = require("bcryptjs");
+const jwt = require("jsonwebtoken");
+const http = require("http");
+const { Server } = require("socket.io");
+
+const app = express();
+const server = http.createServer(app);
+const io = new Server(server, { cors: { origin: "*" } });
+
+app.use(cors());
+app.use(express.json());
+
+/* ================= DATABASE ================= */
+mongoose.connect("mongodb://127.0.0.1:27017/editorslance");
+
+/* ================= MODELS ================= */
+const User = mongoose.model("User", {
+  email: String,
+  password: String,
+  role: String,
+  bio: String,
+  skills: [String],
+});
+
+const Message = mongoose.model("Message", {
+  room: String,
+  message: String,
+  from: String,
+});
+
+/* ================= AUTH ================= */
+
+// Register
+app.post("/register", async (req, res) => {
+  const { email, password, role } = req.body;
+
+  const hash = await bcrypt.hash(password, 10);
+  const user = await User.create({
+    email,
+    password: hash,
+    role,
+    bio: "",
+    skills: [],
+  });
+
+  res.json(user);
+});
+
+// Login
+app.post("/login", async (req, res) => {
+  const { email, password } = req.body;
+
+  const user = await User.findOne({ email });
+  if (!user) return res.status(400).send("User not found");
+
+  const valid = await bcrypt.compare(password, user.password);
+  if (!valid) return res.status(400).send("Wrong password");
+
+  const token = jwt.sign({ id: user._id }, "secret");
+
+  res.json({ token, userId: user._id });
+});
+
+/* ================= USERS ================= */
+
+// Get all users (for marketplace)
+app.get("/users", async (req, res) => {
+  const users = await User.find();
+  res.json(users);
+});
+
+// Update profile
+app.post("/profile", async (req, res) => {
+  const { userId, bio, skills } = req.body;
+
+  await User.findByIdAndUpdate(userId, {
+    bio,
+    skills,
+  });
+
+  res.send("updated");
+});
+
+/* ================= SEARCH ================= */
+
+app.get("/search", async (req, res) => {
+  const { skill } = req.query;
+
+  const users = await User.find({
+    skills: { $in: [skill] },
+  });
+
+  res.json(users);
+});
+
+/* ================= CHAT (REALTIME) ================= */
+
+io.on("connection", (socket) => {
+  console.log("user connected");
+
+  // join private room
+  socket.on("join_chat", ({ user1, user2 }) => {
+    const room = [user1, user2].sort().join("-");
+    socket.join(room);
+  });
+
+  // send message
+  socket.on("send_message", async (data) => {
+    await Message.create(data);
+    io.to(data.room).emit("receive_message", data);
+  });
+});
+
+/* ================= START SERVER ================= */
+server.listen(3001, () => {
+  console.log("Backend running on port 3001");
+});
